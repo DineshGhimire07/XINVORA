@@ -209,4 +209,71 @@ export class DarazQueueService {
       return { success: false, error: errMsg }
     }
   }
+
+  /**
+   * Shared web folder ingestion entrypoint used by both Route Handlers and Server Actions.
+   */
+  public static async ingestWebFolder(item: {
+    folderName: string
+    markdownContent: string
+    images: Array<{ filename: string; base64: string }>
+    commonImages?: Array<{ filename: string; base64: string }>
+    sizeChartImage?: { filename: string; base64: string }
+    whiteBgImage?: { filename: string; base64: string }
+  }): Promise<{
+    success: boolean
+    folderName: string
+    itemId?: string | number
+    error?: string
+  }> {
+    const batchId = `WEB_${new Date().toISOString().slice(0, 10)}_${Date.now().toString().slice(-4)}`
+    const parsed = parseListingMarkdown(item.markdownContent)
+
+    const [job] = await this.createBatch(batchId, [
+      {
+        localProductId: parsed.productId || item.folderName,
+        folderPath: item.folderName,
+        metadata: { title: parsed.title, sellerSku: parsed.sellerSku },
+      },
+    ])
+
+    const combinedImages = [
+      ...item.images,
+      ...(item.commonImages || []),
+    ]
+
+    const maxPrimaryImages = item.sizeChartImage ? 7 : 8
+    const imagePayloads = combinedImages.slice(0, maxPrimaryImages).map((img) => ({
+      filename: img.filename,
+      buffer: Buffer.from(img.base64, "base64"),
+    }))
+
+    const sizeChartPayload = item.sizeChartImage
+      ? {
+          filename: item.sizeChartImage.filename,
+          buffer: Buffer.from(item.sizeChartImage.base64, "base64"),
+        }
+      : undefined
+
+    const whiteBgPayload = item.whiteBgImage
+      ? {
+          filename: item.whiteBgImage.filename,
+          buffer: Buffer.from(item.whiteBgImage.base64, "base64"),
+        }
+      : undefined
+
+    const processRes = await this.processProductFolder(job.id, {
+      markdownContent: item.markdownContent,
+      images: imagePayloads,
+      sizeChartImage: sizeChartPayload,
+      whiteBgImage: whiteBgPayload,
+    })
+
+    return {
+      success: processRes.success,
+      folderName: item.folderName,
+      itemId: processRes.itemId,
+      error: processRes.error,
+    }
+  }
 }

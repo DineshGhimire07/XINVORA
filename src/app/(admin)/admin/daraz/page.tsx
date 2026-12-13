@@ -10,6 +10,8 @@ import {
 import { desc } from "drizzle-orm"
 import { DarazStudioClient } from "./DarazStudioClient"
 
+export const dynamic = "force-dynamic"
+
 export const metadata = {
   title: "Daraz Listing Studio | XINVORA Admin",
   description: "Official Daraz Open Platform integration and automated listing studio for XINVORA Nepal.",

@@ -38,6 +38,13 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
     }
   }, [error])
 
+  const isDeploymentSkew =
+    error.message?.includes("was not found on the server") ||
+    error.message?.includes("Failed to find Server Action") ||
+    error.message?.includes("ChunkLoadError") ||
+    error.message?.includes("Loading chunk") ||
+    error.digest === "E715"
+
   return (
     <div
       role="alert"
@@ -57,12 +64,13 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
         <div className="space-y-4">
           {/* Single h1 per page — required for accessibility */}
           <h1 className="text-heading-lg text-text-primary">
-            Something went wrong
+            {isDeploymentSkew ? "App Update Available" : "Something went wrong"}
           </h1>
 
           <p className="text-body-md text-text-secondary max-w-prose mx-auto text-pretty">
-            An unexpected error occurred. This has been noted. You can try
-            again — if the problem persists, please refresh the page.
+            {isDeploymentSkew
+              ? "A new version of XINVORA was recently deployed. Please reload the page to load the latest version."
+              : "An unexpected error occurred. This has been noted. You can try again — if the problem persists, please refresh the page."}
           </p>
 
           {/* Error digest — visible in development only for debugging */}
@@ -76,7 +84,7 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
         {/* Recovery actions */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-4">
           <button
-            onClick={reset}
+            onClick={() => (isDeploymentSkew ? window.location.reload() : reset())}
             className="
               inline-flex items-center justify-center
               h-12 px-8
@@ -89,7 +97,7 @@ export default function ErrorPage({ error, reset }: ErrorPageProps) {
               w-full sm:w-auto
             "
           >
-            Try again
+            {isDeploymentSkew ? "Reload page" : "Try again"}
           </button>
           
           <a

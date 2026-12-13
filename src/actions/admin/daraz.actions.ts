@@ -401,50 +401,7 @@ export async function processSingleWebFolderAction(item: {
   try {
     await SessionService.requireAdmin()
 
-    const batchId = `WEB_${new Date().toISOString().slice(0, 10)}_${Date.now().toString().slice(-4)}`
-    const parsed = parseListingMarkdown(item.markdownContent)
-
-    const [job] = await DarazQueueService.createBatch(batchId, [
-      {
-        localProductId: parsed.productId || item.folderName,
-        folderPath: item.folderName,
-        metadata: { title: parsed.title, sellerSku: parsed.sellerSku },
-      },
-    ])
-
-    // Combine folder's own images first, followed by common guide images at the end
-    const combinedImages = [
-      ...item.images,
-      ...(item.commonImages || []),
-    ]
-
-    // If size chart is provided, reserve 1 slot at the end for it (max 8 PDP images on Daraz)
-    const maxPrimaryImages = item.sizeChartImage ? 7 : 8
-    const imagePayloads = combinedImages.slice(0, maxPrimaryImages).map((img) => ({
-      filename: img.filename,
-      buffer: Buffer.from(img.base64, "base64"),
-    }))
-
-    const sizeChartPayload = item.sizeChartImage
-      ? {
-          filename: item.sizeChartImage.filename,
-          buffer: Buffer.from(item.sizeChartImage.base64, "base64"),
-        }
-      : undefined
-
-    const whiteBgPayload = item.whiteBgImage
-      ? {
-          filename: item.whiteBgImage.filename,
-          buffer: Buffer.from(item.whiteBgImage.base64, "base64"),
-        }
-      : undefined
-
-    const processRes = await DarazQueueService.processProductFolder(job.id, {
-      markdownContent: item.markdownContent,
-      images: imagePayloads,
-      sizeChartImage: sizeChartPayload,
-      whiteBgImage: whiteBgPayload,
-    })
+    const result = await DarazQueueService.ingestWebFolder(item)
 
     try {
       revalidatePath("/admin/daraz")
@@ -452,12 +409,7 @@ export async function processSingleWebFolderAction(item: {
       // Ignore background revalidation errors if invoked outside render cycle
     }
 
-    return {
-      success: processRes.success,
-      folderName: item.folderName,
-      itemId: processRes.itemId,
-      error: processRes.error,
-    }
+    return result
   } catch (err: any) {
     return {
       success: false,

@@ -40,9 +40,6 @@ import {
   exchangeDarazCodeAction,
   simulateListingSubmissionAction,
   refreshDarazQcAction,
-  getDarazSubmissionsAction,
-  processWebFolderBatchAction,
-  processSingleWebFolderAction,
 } from "@/actions/admin/daraz.actions"
 import type { DarazConnectionStatus } from "@/services/daraz.service"
 import type { DarazCategoryNode, DarazAttributeItem } from "@/lib/daraz/client"
@@ -221,6 +218,31 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
   const [demoResult, setDemoResult] = useState<any>(null)
   const [demoCopiedXml, setDemoCopiedXml] = useState(false)
 
+  const formatActionError = (err: any, fallback: string) => {
+    const msg = err?.message || fallback
+    if (
+      msg.includes("was not found on the server") ||
+      err?.digest === "E715" ||
+      err?.name === "UnrecognizedActionError"
+    ) {
+      return "A newer version of XINVORA was deployed while this tab was open. Please reload the page to sync with the latest server."
+    }
+    return msg
+  }
+
+  const fetchLatestSubmissions = async () => {
+    try {
+      const resp = await fetch("/api/admin/daraz/submissions", { cache: "no-store" })
+      if (!resp.ok) return
+      const updated = await resp.json()
+      if (updated?.success && updated?.data) {
+        setSubmissions(updated.data)
+      }
+    } catch {
+      // Ignore background refresh error
+    }
+  }
+
   const handleRunDemo = async () => {
     setDemoLoading(true)
     try {
@@ -234,7 +256,7 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
         alert(res.error || "Simulation failed.")
       }
     } catch (err: any) {
-      alert(err.message || "Simulation failed.")
+      alert(formatActionError(err, "Simulation failed."))
     } finally {
       setDemoLoading(false)
     }
@@ -247,15 +269,12 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
       const res = await refreshDarazQcAction()
       if (res.success) {
         setQcMessage(`QC refresh complete: checked ${res.count || 0} items.`)
-        const updated = await getDarazSubmissionsAction()
-        if (updated.success && updated.data) {
-          setSubmissions(updated.data)
-        }
+        await fetchLatestSubmissions()
       } else {
         setQcMessage(res.error || "Failed to refresh QC.")
       }
     } catch (err: any) {
-      setQcMessage(err.message || "An error occurred.")
+      setQcMessage(formatActionError(err, "An error occurred."))
     } finally {
       setRefreshingQc(false)
     }
@@ -497,32 +516,37 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
         }
 
         try {
-          const res = await processSingleWebFolderAction({
-            ...item,
-            commonImages: commonImages.map((c) => ({ filename: c.filename, base64: c.base64 })),
-            sizeChartImage:
-              item.sizeChartImage ||
-              (includeSizeChart && sizeChartImage
-                ? { filename: sizeChartImage.filename, base64: sizeChartImage.base64 }
-                : undefined),
-            whiteBgImage: whiteBgPayload,
+          const response = await fetch("/api/admin/daraz/ingest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            body: JSON.stringify({
+              ...item,
+              commonImages: commonImages.map((c) => ({ filename: c.filename, base64: c.base64 })),
+              sizeChartImage:
+                item.sizeChartImage ||
+                (includeSizeChart && sizeChartImage
+                  ? { filename: sizeChartImage.filename, base64: sizeChartImage.base64 }
+                  : undefined),
+              whiteBgImage: whiteBgPayload,
+            }),
           })
+          const res = await response.json()
           accumulated.push(res)
           setIngestorResults([...accumulated])
         } catch (itemErr: any) {
           accumulated.push({
             folderName: item.folderName,
             success: false,
-            error: itemErr.message || "Request failed.",
+            error: formatActionError(itemErr, "Request failed."),
           })
           setIngestorResults([...accumulated])
         }
       }
 
-      const updated = await getDarazSubmissionsAction()
-      if (updated.success && updated.data) setSubmissions(updated.data)
+      await fetchLatestSubmissions()
     } catch (err: any) {
-      setIngestorError(err.message || "Unexpected error during upload.")
+      setIngestorError(formatActionError(err, "Unexpected error during upload."))
     } finally {
       setIngestorRunning(false)
       setIngestorProgress(null)
@@ -540,7 +564,7 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
         setTreeError(res.error || "Failed to fetch categories.")
       }
     } catch (err: any) {
-      setTreeError(err.message || "An unexpected error occurred.")
+      setTreeError(formatActionError(err, "An unexpected error occurred."))
     } finally {
       setFetchingTree(false)
     }
@@ -561,7 +585,7 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
         setAttrsError(res.error || "Failed to load attributes.")
       }
     } catch (err: any) {
-      setAttrsError(err.message || "Failed to load category attributes.")
+      setAttrsError(formatActionError(err, "Failed to load category attributes."))
     } finally {
       setFetchingAttrs(false)
     }
