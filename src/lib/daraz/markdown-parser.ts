@@ -44,7 +44,9 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
   }
 
   const lines = rawFrontmatter.split(/\r?\n/)
+  // Lowercased lookup for canonical fields + original-case map for Daraz schema keys
   const data: Record<string, any> = {}
+  const rawAttributes: Record<string, any> = {}
   const highlights: string[] = []
 
   let inHighlights = false
@@ -58,12 +60,12 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
     if (!trimmed || trimmed.startsWith("#")) continue
 
     // Detect section transitions
-    if (trimmed === "highlights:") {
+    if (trimmed.toLowerCase() === "highlights:") {
       inHighlights = true
       inPackage = false
       continue
     }
-    if (trimmed === "package:") {
+    if (trimmed.toLowerCase() === "package:") {
       inPackage = true
       inHighlights = false
       continue
@@ -84,7 +86,7 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
         if (pkgMatch) {
           const key = pkgMatch[1].toLowerCase()
           const val = pkgMatch[2].replace(/^["']|["']$/g, "").trim()
-          packageData[key] = !isNaN(Number(val)) ? Number(val) : val
+          packageData[key] = !isNaN(Number(val)) && val !== "" ? Number(val) : val
         }
         continue
       } else {
@@ -95,7 +97,8 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
     // Normal key-value parsing
     const kvMatch = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/)
     if (kvMatch) {
-      const key = kvMatch[1].toLowerCase()
+      const originalKey = kvMatch[1]
+      const key = originalKey.toLowerCase()
       let val: any = kvMatch[2].trim()
 
       // Handle multiline description pipe
@@ -114,6 +117,7 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
       }
 
       data[key] = val
+      rawAttributes[originalKey] = val
     }
   }
 
@@ -123,14 +127,14 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
     productId: data.product_id || data.id || "PRODUCT_001",
     title: data.title || data.name || "Untitled Product",
     categoryId: data.category_id || data.category || "1740",
-    brand: data.brand || "XINVORA",
+    brand: data.brand || "No Brand",
     sellerSku: data.seller_sku || data.sku || `XIN-${Date.now().toString().slice(-4)}`,
     price: Number(data.price) || 0,
     specialPrice: data.special_price !== undefined ? Number(data.special_price) : undefined,
     stock: Number(data.stock || data.quantity) || 1,
     color: data.color || data.color_family,
-    size: data.size,
-    size_chart: data.size_chart || data.sizechart || data.sizing_chart,
+    size: data.size !== undefined ? String(data.size) : undefined,
+    size_chart: data.size_chart || data.sizechart || data.sizing_chart || data.size_chart_image,
     fabric: data.fabric || data.fabric_type,
     material: data.material,
     description,
@@ -142,7 +146,7 @@ export function parseListingMarkdown(markdownContent: string): ParsedListing {
       height: Number(packageData.height || data.package_height) || 5,
       content: packageData.content || data.package_content || data.whats_in_the_box || "1x Product",
     },
-    extraAttributes: data,
+    extraAttributes: rawAttributes,
     rawBody: bodyContent,
   }
 }

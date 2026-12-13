@@ -199,7 +199,21 @@ export class DarazClient {
 
     // Check for Daraz error format (code !== "0")
     if (json.code && json.code !== "0") {
-      const errMsg = json.message || json.sub_message || `Daraz API Error Code ${json.code}`
+      const baseMsg = json.message || json.sub_message || `Daraz API Error Code ${json.code}`
+      const detailParts: string[] = []
+      if (Array.isArray(json.detail)) {
+        for (const d of json.detail) {
+          if (d && typeof d === "object") {
+            const part = [d.field, d.message || d.msg].filter(Boolean).join(": ")
+            if (part) detailParts.push(part)
+          } else if (d) {
+            detailParts.push(String(d))
+          }
+        }
+      } else if (typeof json.detail === "string" && json.detail.trim()) {
+        detailParts.push(json.detail.trim())
+      }
+      const errMsg = detailParts.length > 0 ? `${baseMsg} (${detailParts.join("; ")})` : baseMsg
       const error: any = new Error(errMsg)
       error.code = json.code
       error.requestId = json.request_id

@@ -21,7 +21,10 @@ dotenv.config({ path: path.resolve(process.cwd(), ".env.local") })
 import { DarazService } from "../src/services/daraz.service"
 import { DarazQueueService } from "../src/services/daraz-queue.service"
 import { parseListingMarkdown } from "../src/lib/daraz/markdown-parser"
-import { validateProductPayload, buildDarazProductXml, type ProductListingInput } from "../src/lib/daraz/payload-builder"
+import {
+  mapParsedListingToDarazInput,
+  validateProductPayload,
+} from "../src/lib/daraz/payload-builder"
 
 // Parse CLI arguments
 const args = process.argv.slice(2)
@@ -66,12 +69,15 @@ async function processSingleFolder(folderPath: string, folderName: string) {
   console.log(`   🏷️  Category ID: ${parsed.categoryId} | Brand: ${parsed.brand}`)
   console.log(`   🔖 SellerSKU: ${parsed.sellerSku} | Price: NPR ${parsed.price}`)
 
-  // 2. Discover local image files
+  // 2. Discover local image files (separating dedicated size-chart.* image if present)
   const files = fs.readdirSync(folderPath)
-  const imageFiles = files.filter((f) => {
+  const allImages = files.filter((f) => {
     const ext = path.extname(f).toLowerCase()
     return VALID_IMAGE_EXTENSIONS.has(ext) && !f.startsWith(".")
   })
+  const sizeChartFilename =
+    allImages.length > 1 ? allImages.find((f) => /^size[-_ ]?chart\./i.test(f) || /size[-_ ]?chart/i.test(f)) : undefined
+  const imageFiles = sizeChartFilename ? allImages.filter((f) => f !== sizeChartFilename) : allImages
 
   if (imageFiles.length === 0) {
     const errMsg = `Folder contains 0 product images (.jpg, .jpeg, .png). At least 1 image is required.`
@@ -81,6 +87,9 @@ async function processSingleFolder(folderPath: string, folderName: string) {
   }
 
   console.log(`   🖼️  Found ${imageFiles.length} image(s): ${imageFiles.join(", ")}`)
+  if (sizeChartFilename) {
+    console.log(`   📏 Detected designated size chart image: ${sizeChartFilename}`)
+  }
 
   // 3. Dry-run Mode
   if (IS_DRY_RUN) {
@@ -88,29 +97,12 @@ async function processSingleFolder(folderPath: string, folderName: string) {
     try {
       const attrRes = await DarazService.getCategoryAttributes(parsed.categoryId)
       const rawAttrs = (attrRes.attributes as any[]) || []
-      const listingInput: ProductListingInput = {
-        primaryCategory: String(parsed.categoryId),
-        title: parsed.title,
-        highlights: parsed.highlights,
-        description: parsed.description,
-        brand: parsed.brand,
-        normalAttributes: {
-          Fabric_Type: parsed.fabric || "Linen",
-          material: parsed.material || "Linen",
-          size: parsed.size || "free size",
-          size_chart: (parsed.extraAttributes as any)?.size_chart || "Standard Sizing",
-          ...parsed.extraAttributes,
-        },
-        sku: {
-          sellerSku: parsed.sellerSku,
-          price: parsed.price,
-          specialPrice: parsed.specialPrice,
-          quantity: parsed.stock,
-          colorFamily: parsed.color || "Ivory",
-          packageWeight: parsed.package.weight,
-          images: imageFiles.map(() => "https://static-01.daraz.com.np/sample.jpg"),
-        },
-      }
+      const listingInput = mapParsedListingToDarazInput(parsed, rawAttrs, {
+        images: imageFiles.map((f) => `https://static-01.daraz.com.np/sample/${encodeURIComponent(f)}`),
+        sizeChartCdnUrl: sizeChartFilename
+          ? `https://static-01.daraz.com.np/sample/${encodeURIComponent(sizeChartFilename)}`
+          : undefined,
+      })
       const val = validateProductPayload(listingInput, rawAttrs)
       if (val.valid) {
         console.log(`   ✅ [DRY RUN PASSED] All required attributes satisfied.`)
@@ -131,6 +123,12 @@ async function processSingleFolder(folderPath: string, folderName: string) {
       filename,
       buffer: fs.readFileSync(path.join(folderPath, filename)),
     }))
+    const sizeChartPayload = sizeChartFilename
+      ? {
+          filename: sizeChartFilename,
+          buffer: fs.readFileSync(path.join(folderPath, sizeChartFilename)),
+        }
+      : undefined
 
     // B. Queue item in database
     const batchId = `CLI_${new Date().toISOString().slice(0, 10)}`
@@ -147,6 +145,7 @@ async function processSingleFolder(folderPath: string, folderName: string) {
     const result = await DarazQueueService.processProductFolder(job.id, {
       markdownContent,
       images: imagePayloads,
+      sizeChartImage: sizeChartPayload,
     })
 
     if (result.success) {

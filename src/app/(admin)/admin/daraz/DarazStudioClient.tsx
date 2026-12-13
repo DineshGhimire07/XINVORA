@@ -70,7 +70,14 @@ export function DarazStudioClient({
   const [qcMessage, setQcMessage] = useState<string | null>(null)
 
   // Web Folder Ingestor state
-  const [ingestorFiles, setIngestorFiles] = useState<Array<{ folderName: string; markdownContent: string; images: Array<{ filename: string; base64: string }> }>>([])
+  const [ingestorFiles, setIngestorFiles] = useState<
+    Array<{
+      folderName: string
+      markdownContent: string
+      images: Array<{ filename: string; base64: string }>
+      sizeChartImage?: { filename: string; base64: string }
+    }>
+  >([])
   const [ingestorRunning, setIngestorRunning] = useState(false)
   const [ingestorResults, setIngestorResults] = useState<any[]>([])
   const [ingestorError, setIngestorError] = useState<string | null>(null)
@@ -183,15 +190,15 @@ export function DarazStudioClient({
 product_id: PRODUCT_001
 title: "XINVORA Vintage Cottagecore Ivory Floral Maxi Dress"
 category_id: 1740
-brand: "XINVORA"
+brand: "No Brand"
 seller_sku: "XIN-DRS-001"
 price: 1349
 special_price: 1199
 stock: 12
 color: "Ivory"
-size: "Free Size"
+size: "free size"
 fabric: "Linen"
-size_chart: "Free Size (Bust: 32-38 in, Waist: 26-34 in, Length: 48 in)"
+size_chart: "https://sg-live.slatic.net/original/b731a8098df7d606ab2e56efc650afcb.jpg"
 
 highlights:
   - Premium breathable pure linen blend fabric
@@ -312,7 +319,11 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
 
     const folderMap: Record<
       string,
-      { markdownContent?: string; images: Array<{ filename: string; base64: string }> }
+      {
+        markdownContent?: string
+        images: Array<{ filename: string; base64: string }>
+        sizeChartImage?: { filename: string; base64: string }
+      }
     > = {}
 
     try {
@@ -338,18 +349,33 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
             folderMap[folderName].markdownContent = text
           } else if (/\.(jpg|jpeg|png|webp)$/i.test(fileName)) {
             const base64 = await fileToBase64(file)
-            folderMap[folderName].images.push({ filename: fileName, base64 })
+            if (/size[-_ ]?chart/i.test(fileName) && !folderMap[folderName].sizeChartImage) {
+              folderMap[folderName].sizeChartImage = { filename: fileName, base64 }
+            } else {
+              folderMap[folderName].images.push({ filename: fileName, base64 })
+            }
           }
         })
       )
 
       const items = Object.entries(folderMap)
         .filter(([, v]) => v.markdownContent)
-        .map(([folderName, v]) => ({
-          folderName,
-          markdownContent: v.markdownContent!,
-          images: v.images.sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true })),
-        }))
+        .map(([folderName, v]) => {
+          // Ensure a folder with only a size-chart-named photo still keeps at least 1 product image
+          const images =
+            v.images.length > 0
+              ? v.images
+              : v.sizeChartImage
+                ? [v.sizeChartImage]
+                : []
+          const folderSizeChart = v.images.length > 0 ? v.sizeChartImage : undefined
+          return {
+            folderName,
+            markdownContent: v.markdownContent!,
+            images: images.sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true })),
+            sizeChartImage: folderSizeChart,
+          }
+        })
 
       if (items.length === 0) {
         setIngestorError(
@@ -475,9 +501,10 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
             ...item,
             commonImages: commonImages.map((c) => ({ filename: c.filename, base64: c.base64 })),
             sizeChartImage:
-              includeSizeChart && sizeChartImage
+              item.sizeChartImage ||
+              (includeSizeChart && sizeChartImage
                 ? { filename: sizeChartImage.filename, base64: sizeChartImage.base64 }
-                : undefined,
+                : undefined),
             whiteBgImage: whiteBgPayload,
           })
           accumulated.push(res)
@@ -1740,8 +1767,8 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
                 </h4>
                 <div className="divide-y divide-admin-border/40 border border-admin-border rounded-lg overflow-hidden">
                   {ingestorResults.map((r, i) => (
-                    <div key={i} className="flex items-center justify-between p-3 text-xs">
-                      <div className="flex items-center gap-2">
+                    <div key={i} className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 p-3 text-xs">
+                      <div className="flex items-center gap-2 shrink-0">
                         {r.success ? (
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         ) : (
@@ -1749,11 +1776,13 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
                         )}
                         <span className="font-semibold text-admin-text-primary">{r.folderName}</span>
                       </div>
-                      <div className="text-right">
+                      <div className="sm:text-right min-w-0">
                         {r.success ? (
                           <span className="text-emerald-700 font-mono">Item ID: {r.itemId}</span>
                         ) : (
-                          <span className="text-red-700 max-w-xs truncate block">{r.error}</span>
+                          <span className="text-red-700 break-words whitespace-normal block" title={r.error}>
+                            {r.error}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -1849,8 +1878,16 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
                           {log.status} {log.statusCode ? `(${log.statusCode})` : ""}
                         </span>
                       </td>
-                      <td className="py-2.5 text-admin-text-secondary text-[11px] max-w-xs truncate">
+                      <td
+                        className="py-2.5 text-admin-text-secondary text-[11px] max-w-md break-words whitespace-normal"
+                        title={log.errorMessage || JSON.stringify(log.responseBody || "")}
+                      >
                         {log.errorMessage || JSON.stringify(log.responseBody || "")}
+                        {log.errorMessage && log.responseBody && (
+                          <span className="block text-[10px] text-admin-text-secondary/80 mt-0.5">
+                            {JSON.stringify(log.responseBody)}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}

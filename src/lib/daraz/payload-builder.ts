@@ -1,11 +1,12 @@
 import type { DarazAttributeItem } from "./client"
+import type { ParsedListing } from "./markdown-parser"
 
 export interface ProductListingInput {
   primaryCategory: string | number
   title: string // maps to Attributes -> name
   highlights?: string[] | string // maps to Attributes -> short_description
   description?: string // maps to Attributes -> description
-  brand?: string // maps to Attributes -> brand (default: "XINVORA" or "No Brand")
+  brand?: string // maps to Attributes -> brand (default: "No Brand")
   whiteBackgroundImage?: string // maps to Attributes -> promotion_whitebkg_image (1:1 square)
   normalAttributes?: Record<string, string | number | boolean>
   sku: {
@@ -21,6 +22,181 @@ export interface ProductListingInput {
     packageContent?: string // maps to Sku -> package_content
     images: string[] // Daraz uploaded CDN image URLs
     skuAttributes?: Record<string, string | number | boolean>
+  }
+}
+
+const HTTP_URL_REGEX = /^https?:\/\/\S+$/i
+
+function isHttpUrl(val: unknown): val is string {
+  return typeof val === "string" && HTTP_URL_REGEX.test(val.trim())
+}
+
+const CORE_EXCLUDED_PARSER_KEYS = new Set([
+  "product_id",
+  "id",
+  "title",
+  "name",
+  "category_id",
+  "category",
+  "seller_sku",
+  "sku",
+  "price",
+  "special_price",
+  "stock",
+  "quantity",
+  "color",
+  "color_family",
+  "package",
+  "package_weight",
+  "package_length",
+  "package_width",
+  "package_height",
+  "package_content",
+  "whats_in_the_box",
+  "highlights",
+  "description",
+  "short_description",
+  "brand",
+  "images",
+  "promotion_whitebkg_image",
+  "size",
+  "size_chart",
+  "sizechart",
+  "sizing_chart",
+  "size_chart_image",
+  "fabric",
+  "fabric_type",
+  "material",
+])
+
+/**
+ * Maps a parsed listing.md object to a Daraz ProductListingInput using the live
+ * GetCategoryAttributes schema so normal vs SKU attributes, exact case-sensitive
+ * field keys, and size chart URLs are routed universally across all categories.
+ */
+export function mapParsedListingToDarazInput(
+  parsed: ParsedListing,
+  categoryAttributes: DarazAttributeItem[],
+  options: {
+    images: string[]
+    whiteBackgroundImage?: string
+    sizeChartCdnUrl?: string
+    categoryIdOverride?: string | number
+  }
+): ProductListingInput {
+  const schemaList = Array.isArray(categoryAttributes) ? categoryAttributes : []
+  const byLowerName = new Map<string, DarazAttributeItem>()
+  for (const attr of schemaList) {
+    if (attr?.name) {
+      byLowerName.set(attr.name.toLowerCase(), attr)
+    }
+  }
+
+  const normalAttributes: Record<string, string | number | boolean> = {}
+  const skuAttributes: Record<string, string | number | boolean> = {}
+
+  const assignBySchema = (attr: DarazAttributeItem, value: unknown) => {
+    if (value === undefined || value === null || value === "") return
+    const normalizedVal = typeof value === "string" ? value.trim() : (value as string | number | boolean)
+    if (normalizedVal === "") return
+    if (attr.attribute_type === "sku") {
+      skuAttributes[attr.name] = normalizedVal
+    } else {
+      normalAttributes[attr.name] = normalizedVal
+    }
+  }
+
+  // 1. Route generic extra attributes strictly by live schema (preserving exact key casing)
+  for (const [rawKey, rawVal] of Object.entries(parsed.extraAttributes || {})) {
+    const lowerKey = rawKey.toLowerCase()
+    if (CORE_EXCLUDED_PARSER_KEYS.has(lowerKey)) continue
+    if (rawVal === undefined || rawVal === null || rawVal === "") continue
+
+    const schemaAttr = byLowerName.get(lowerKey)
+    if (schemaAttr) {
+      assignBySchema(schemaAttr, rawVal)
+    } else if (schemaList.length === 0) {
+      normalAttributes[rawKey] = rawVal
+    }
+  }
+
+  // 2. Route `size` according to schema (SKU attribute in fashion categories, ignored if absent from schema)
+  if (parsed.size !== undefined && parsed.size !== "") {
+    const sizeAttr = byLowerName.get("size")
+    if (sizeAttr) {
+      assignBySchema(sizeAttr, parsed.size)
+    } else if (schemaList.length === 0) {
+      normalAttributes.size = parsed.size
+    }
+  }
+
+  // 3. Route explicit `fabric` / `material` only when declared in listing.md AND supported by schema
+  if (parsed.fabric !== undefined && parsed.fabric !== "") {
+    const fabricAttr = byLowerName.get("fabric_type") || byLowerName.get("fabric")
+    if (fabricAttr) {
+      assignBySchema(fabricAttr, parsed.fabric)
+    }
+  }
+  if (parsed.material !== undefined && parsed.material !== "") {
+    const materialAttr = byLowerName.get("material")
+    if (materialAttr) {
+      assignBySchema(materialAttr, parsed.material)
+    }
+  }
+
+  // 4. Resolve designated size chart image URL without hero thumbnail fallback or plain-text overwrite
+  const extraSizeChartImg = Object.entries(parsed.extraAttributes || {}).find(
+    ([k]) => k.toLowerCase() === "size_chart_image"
+  )?.[1]
+  const designatedSizeChartUrl = isHttpUrl(options.sizeChartCdnUrl)
+    ? options.sizeChartCdnUrl.trim()
+    : isHttpUrl(extraSizeChartImg)
+      ? extraSizeChartImg.trim()
+      : isHttpUrl(parsed.size_chart)
+        ? parsed.size_chart.trim()
+        : undefined
+
+  const sizeChartAttr = byLowerName.get("size_chart")
+  const sizeChartImgAttr = byLowerName.get("size_chart_image")
+
+  if (designatedSizeChartUrl) {
+    if (sizeChartAttr) {
+      assignBySchema(sizeChartAttr, designatedSizeChartUrl)
+      // Avoid emitting duplicate/conflicting XML tags when size_chart & Size_Chart_Image share the same Daraz attribute ID
+      if (sizeChartImgAttr && String(sizeChartImgAttr.id) !== String(sizeChartAttr.id)) {
+        assignBySchema(sizeChartImgAttr, designatedSizeChartUrl)
+      }
+    } else if (sizeChartImgAttr) {
+      assignBySchema(sizeChartImgAttr, designatedSizeChartUrl)
+    }
+  }
+
+  // 5. Color family: pass through explicit value only (do not invent colors)
+  const hasColorInSchema = byLowerName.has("color_family") || schemaList.length === 0
+  const colorFamily = hasColorInSchema && parsed.color ? String(parsed.color).trim() : undefined
+
+  return {
+    primaryCategory: String(options.categoryIdOverride || parsed.categoryId),
+    title: parsed.title,
+    highlights: parsed.highlights,
+    description: parsed.description,
+    brand: parsed.brand || "No Brand",
+    whiteBackgroundImage: options.whiteBackgroundImage,
+    normalAttributes,
+    sku: {
+      sellerSku: parsed.sellerSku,
+      price: parsed.price,
+      specialPrice: parsed.specialPrice,
+      quantity: parsed.stock,
+      colorFamily,
+      packageWeight: parsed.package.weight,
+      packageLength: parsed.package.length,
+      packageWidth: parsed.package.width,
+      packageHeight: parsed.package.height,
+      packageContent: parsed.package.content,
+      images: options.images,
+      skuAttributes,
+    },
   }
 }
 
@@ -72,14 +248,14 @@ export function escapeXml(str: any): string {
  * </Request>
  */
 export function buildDarazProductXml(input: ProductListingInput): string {
-  const brand = input.brand || "XINVORA"
+  const brand = input.brand || "No Brand"
 
   // Format highlights (short_description) as CDATA HTML unordered list
   let shortDesc = ""
   if (Array.isArray(input.highlights) && input.highlights.length > 0) {
     const listHtml = `<ul>${input.highlights.map((h) => `<li>${escapeXml(h)}</li>`).join("")}</ul>`
     shortDesc = `<![CDATA[${listHtml}]]>`
-  } else if (input.highlights) {
+  } else if (typeof input.highlights === "string" && input.highlights.trim()) {
     shortDesc = `<![CDATA[${escapeXml(input.highlights)}]]>`
   }
 
@@ -115,8 +291,10 @@ export function buildDarazProductXml(input: ProductListingInput): string {
     normalAttrsXml += `      <promotion_whitebkg_image>${whiteBgImage}</promotion_whitebkg_image>\n`
   }
 
+  const skuAttrLowerKeys = new Set(Object.keys(input.sku.skuAttributes || {}).map((k) => k.toLowerCase()))
+
   if (input.normalAttributes) {
-    const skuKeys = new Set([
+    const reservedNormalKeys = new Set([
       "product_id",
       "id",
       "title",
@@ -124,9 +302,12 @@ export function buildDarazProductXml(input: ProductListingInput): string {
       "category_id",
       "category",
       "seller_sku",
+      "sellersku",
       "sku",
       "price",
       "special_price",
+      "special_from_date",
+      "special_to_date",
       "stock",
       "quantity",
       "color",
@@ -137,6 +318,7 @@ export function buildDarazProductXml(input: ProductListingInput): string {
       "package_width",
       "package_height",
       "package_content",
+      "whats_in_the_box",
       "highlights",
       "description",
       "short_description",
@@ -147,10 +329,13 @@ export function buildDarazProductXml(input: ProductListingInput): string {
     ])
 
     for (const [key, val] of Object.entries(input.normalAttributes)) {
+      const lowerKey = key.toLowerCase()
       if (
         val !== undefined &&
         val !== null &&
-        !skuKeys.has(key.toLowerCase())
+        val !== "" &&
+        !reservedNormalKeys.has(lowerKey) &&
+        !skuAttrLowerKeys.has(lowerKey)
       ) {
         normalAttrsXml += `      <${key}>${escapeXml(val)}</${key}>\n`
       }
@@ -178,7 +363,7 @@ export function buildDarazProductXml(input: ProductListingInput): string {
     skuXml += `        <special_to_date>${nextYear}</special_to_date>\n`
   }
   skuXml += `        <quantity>${sku.quantity ?? 1}</quantity>\n`
-  if (sku.colorFamily) {
+  if (sku.colorFamily && !skuAttrLowerKeys.has("color_family")) {
     skuXml += `        <color_family>${escapeXml(sku.colorFamily)}</color_family>\n`
   }
   skuXml += `        <package_weight>${sku.packageWeight}</package_weight>\n`
@@ -196,8 +381,22 @@ export function buildDarazProductXml(input: ProductListingInput): string {
   }
 
   if (sku.skuAttributes) {
+    const reservedSkuKeys = new Set([
+      "sellersku",
+      "price",
+      "special_price",
+      "special_from_date",
+      "special_to_date",
+      "quantity",
+      "package_weight",
+      "package_length",
+      "package_width",
+      "package_height",
+      "package_content",
+      "images",
+    ])
     for (const [key, val] of Object.entries(sku.skuAttributes)) {
-      if (val !== undefined && val !== null) {
+      if (val !== undefined && val !== null && val !== "" && !reservedSkuKeys.has(key.toLowerCase())) {
         skuXml += `        <${key}>${escapeXml(val)}</${key}>\n`
       }
     }
@@ -246,51 +445,106 @@ export function validateProductPayload(
     errors.push("At least 1 product image URL is required.")
   }
 
-  // Validate category-specific mandatory attributes
-  const providedKeys = new Set([
-    "name",
-    "short_description",
-    "description",
-    "brand",
-    "SellerSku",
-    "price",
-    "special_price",
-    "quantity",
-    "color_family",
-    "package_weight",
-    "package_length",
-    "package_width",
-    "package_height",
-    "package_content",
-    "__images__",
-    ...Object.keys(input.normalAttributes || {}),
-    ...Object.keys(input.sku.skuAttributes || {}),
-  ])
+  const hasShortDesc = Array.isArray(input.highlights)
+    ? input.highlights.some((h) => Boolean(h && String(h).trim().length > 0))
+    : Boolean(input.highlights && String(input.highlights).trim().length > 0)
+
+  const providedKeys = new Set<string>()
+  if (input.title?.trim()) providedKeys.add("name")
+  if (hasShortDesc) providedKeys.add("short_description")
+  if (input.description?.trim()) providedKeys.add("description")
+  if (input.brand?.trim()) providedKeys.add("brand")
+  if (input.sku?.sellerSku?.trim()) providedKeys.add("SellerSku")
+  if (input.sku?.price > 0) providedKeys.add("price")
+  if (input.sku?.specialPrice !== undefined && input.sku?.specialPrice !== null) providedKeys.add("special_price")
+  if (input.sku?.quantity !== undefined && input.sku?.quantity !== null) providedKeys.add("quantity")
+  if (input.sku?.colorFamily?.trim()) providedKeys.add("color_family")
+  if (input.sku?.packageWeight > 0) providedKeys.add("package_weight")
+  if (input.sku?.packageLength !== undefined && input.sku.packageLength > 0) providedKeys.add("package_length")
+  if (input.sku?.packageWidth !== undefined && input.sku.packageWidth > 0) providedKeys.add("package_width")
+  if (input.sku?.packageHeight !== undefined && input.sku.packageHeight > 0) providedKeys.add("package_height")
+  if (input.sku?.packageContent?.trim()) providedKeys.add("package_content")
+  if (input.sku?.images?.length > 0) providedKeys.add("__images__")
+
+  for (const [k, v] of Object.entries(input.normalAttributes || {})) {
+    if (v !== undefined && v !== null && v !== "") providedKeys.add(k)
+  }
+  for (const [k, v] of Object.entries(input.sku.skuAttributes || {})) {
+    if (v !== undefined && v !== null && v !== "") providedKeys.add(k)
+  }
+
+  const hasImageSizeChartAttr = categoryAttributes.some((a) => a.name.toLowerCase() === "size_chart_image")
 
   for (const attr of categoryAttributes) {
-    if (attr.is_mandatory === 1 || (attr as any).isMandatory === 1) {
-      if (!providedKeys.has(attr.name)) {
+    const isMandatory = attr.is_mandatory === 1 || (attr as any).isMandatory === 1
+    if (isMandatory && !providedKeys.has(attr.name)) {
+      if (attr.name === "size_chart" || attr.name === "Size_Chart_Image") {
+        errors.push(
+          `Missing mandatory category attribute: '${attr.label || attr.name}' (${attr.name}). Upload a designated Size Chart image or provide a valid http(s) image URL.`
+        )
+      } else {
         errors.push(`Missing mandatory category attribute: '${attr.label || attr.name}' (${attr.name}).`)
       }
     }
 
-    // Validate singleSelect options with case-insensitive auto-matching
+    const inNormal = input.normalAttributes && input.normalAttributes[attr.name] !== undefined
+    const inSku = input.sku.skuAttributes && input.sku.skuAttributes[attr.name] !== undefined
+    const rawVal =
+      attr.name === "color_family"
+        ? input.sku.colorFamily ?? input.sku.skuAttributes?.[attr.name]
+        : inNormal
+          ? input.normalAttributes![attr.name]
+          : inSku
+            ? input.sku.skuAttributes![attr.name]
+            : undefined
+
+    if (rawVal === undefined || rawVal === null || rawVal === "") continue
+
+    if ((attr.name === "size_chart" || attr.name === "Size_Chart_Image") && hasImageSizeChartAttr && !isHttpUrl(rawVal)) {
+      errors.push(
+        `Invalid '${attr.label || attr.name}' (${attr.name}) value: must be a valid http(s) image URL (not plain text).`
+      )
+    }
+
+    // Validate singleSelect options with case-insensitive auto-matching across normal & SKU attributes
     if (attr.input_type === "singleSelect" && attr.options && attr.options.length > 0) {
-      const val = input.normalAttributes?.[attr.name] || (input.sku.skuAttributes as any)?.[attr.name]
-      if (val) {
-        const allowed = attr.options.map((o) => o.name)
-        const match = allowed.find((opt) => opt.toLowerCase() === String(val).toLowerCase())
+      const allowed = attr.options.map((o) => o.name)
+      const match = allowed.find((opt) => opt.trim().toLowerCase() === String(rawVal).trim().toLowerCase())
+      if (match) {
+        if (inNormal) input.normalAttributes![attr.name] = match
+        if (inSku) input.sku.skuAttributes![attr.name] = match
+      } else {
+        errors.push(
+          `Invalid option '${rawVal}' for '${attr.label || attr.name}' (${attr.name}). Allowed values (${allowed.length}): ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? ", ..." : ""}`
+        )
+      }
+    }
+
+    // Validate multiEnumInput (e.g. color_family) against schema options
+    if (attr.input_type === "multiEnumInput" && attr.options && attr.options.length > 0) {
+      const allowed = attr.options.map((o) => o.name)
+      const parts = String(rawVal).split(",").map((s) => s.trim()).filter(Boolean)
+      const normalizedParts: string[] = []
+      for (const part of parts) {
+        const match = allowed.find((opt) => opt.trim().toLowerCase() === part.toLowerCase())
         if (match) {
-          // Normalize to exact official casing
-          if (input.normalAttributes && input.normalAttributes[attr.name] !== undefined) {
-            input.normalAttributes[attr.name] = match
-          }
+          normalizedParts.push(match)
         } else {
           errors.push(
-            `Invalid option '${val}' for '${attr.label || attr.name}'. Allowed values: ${allowed.slice(0, 5).join(", ")}${allowed.length > 5 ? "..." : ""}`
+            `Invalid option '${part}' for '${attr.label || attr.name}' (${attr.name}). Allowed values (${allowed.length}): ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? ", ..." : ""}`
           )
         }
       }
+      if (normalizedParts.length === parts.length && normalizedParts.length > 0) {
+        const joined = normalizedParts.join(",")
+        if (attr.name === "color_family") input.sku.colorFamily = joined
+        if (inNormal) input.normalAttributes![attr.name] = joined
+        if (inSku) input.sku.skuAttributes![attr.name] = joined
+      }
+    }
+
+    if (attr.input_type === "numeric" && !Number.isFinite(Number(rawVal))) {
+      errors.push(`Attribute '${attr.label || attr.name}' (${attr.name}) must be a valid number (got '${rawVal}').`)
     }
   }
 

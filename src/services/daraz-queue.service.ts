@@ -3,7 +3,7 @@ import { darazQueueJobs, type darazJobStatusEnum } from "@/db/schema"
 import { eq, desc, and } from "drizzle-orm"
 import { parseListingMarkdown } from "@/lib/daraz/markdown-parser"
 import { DarazService } from "./daraz.service"
-import type { ProductListingInput } from "@/lib/daraz/payload-builder"
+import { mapParsedListingToDarazInput } from "@/lib/daraz/payload-builder"
 
 export interface QueueJobInput {
   localProductId: string
@@ -186,66 +186,17 @@ export class DarazQueueService {
         }
       }
 
-      // 4. Submit listing to Daraz OpenAPI
+      // 4. Submit listing to Daraz OpenAPI using live schema-driven routing
       await this.updateJobState(jobId, "SUBMITTING_LISTING", "Submitting to Daraz OpenAPI", 85)
 
-      const excludedFromNormal = new Set([
-        "product_id", "id", "title", "name", "category_id", "category",
-        "seller_sku", "sku", "price", "special_price", "stock", "quantity",
-        "color", "color_family", "package", "package_weight", "package_length",
-        "package_width", "package_height", "package_content", "highlights",
-        "description", "short_description", "brand", "images", "fabric"
-      ])
+      const attrResult = await DarazService.getCategoryAttributes(parsed.categoryId)
+      const rawAttrs = (attrResult.attributes as any[]) || []
 
-      const cleanExtra: Record<string, any> = {}
-      for (const [k, v] of Object.entries(parsed.extraAttributes)) {
-        if (!excludedFromNormal.has(k.toLowerCase())) {
-          cleanExtra[k] = v
-        }
-      }
-
-      // In Daraz API, size_chart requires an uploaded image URL on Daraz CDN.
-      // If a custom size chart image is provided use it; otherwise fallback to explicit or primary image.
-      const rawSizeChart =
-        sizeChartCdnUrl ||
-        cleanExtra.size_chart ||
-        cleanExtra.Size_Chart_Image ||
-        parsed.size_chart ||
-        parsed.extraAttributes?.size_chart
-      const isSizeChartUrl = typeof rawSizeChart === "string" && rawSizeChart.startsWith("http")
-      const effectiveSizeChart = isSizeChartUrl ? rawSizeChart : uploadedImageUrls[0]
-
-      const listingInput: ProductListingInput = {
-        primaryCategory: String(parsed.categoryId),
-        title: parsed.title,
-        highlights: parsed.highlights,
-        description: parsed.description,
-        brand: parsed.brand || "XINVORA",
+      const listingInput = mapParsedListingToDarazInput(parsed, rawAttrs, {
+        images: uploadedImageUrls,
         whiteBackgroundImage: whiteBackgroundUrl,
-        normalAttributes: {
-          ...(parsed.fabric ? { Fabric_Type: parsed.fabric } : {}),
-          material: parsed.material || cleanExtra.material || "Other",
-          ...(parsed.size ? { size: parsed.size } : {}),
-          ...(effectiveSizeChart ? { size_chart: effectiveSizeChart, Size_Chart_Image: effectiveSizeChart } : {}),
-          ...cleanExtra,
-        },
-        sku: {
-          sellerSku: parsed.sellerSku,
-          price: parsed.price,
-          specialPrice: parsed.specialPrice,
-          quantity: parsed.stock,
-          colorFamily: parsed.color || "Multi",
-          packageWeight: parsed.package.weight,
-          packageLength: parsed.package.length,
-          packageWidth: parsed.package.width,
-          packageHeight: parsed.package.height,
-          packageContent: parsed.package.content,
-          images: uploadedImageUrls,
-          skuAttributes: {
-            ...(effectiveSizeChart ? { Size_Chart_Image: effectiveSizeChart } : {}),
-          },
-        },
-      }
+        sizeChartCdnUrl,
+      })
 
       const submitRes = await DarazService.submitProduct(listingInput, parsed.productId)
 

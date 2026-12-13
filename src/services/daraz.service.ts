@@ -334,22 +334,34 @@ export class DarazService {
     try {
       createRes = await this.client.createProduct(xmlPayload, accessToken)
     } catch (err: any) {
-      // Record failure audit log
+      const fullResponsePayload = err.raw || {
+        code: err.code || null,
+        request_id: err.requestId || null,
+        message: err.message || "Unknown Daraz API error",
+      }
+
+      // Record failure audit log with full raw Daraz API response
       await db.insert(darazAuditLogs).values({
         action: "/product/create",
         status: "ERROR",
         statusCode: 400,
         requestParams: { sellerSku: sku, categoryId: input.primaryCategory },
+        responseBody: fullResponsePayload,
         errorMessage: err.message,
       })
 
-      // Update or insert failed submission record
+      // Update or insert failed submission record with latest XML payload and full Daraz response
       if (existing) {
         await db
           .update(darazProductSubmissions)
           .set({
+            localProductId: localProductId || existing.localProductId,
+            title: input.title,
+            darazCategoryId: String(input.primaryCategory),
             status: "FAILED",
             errorLog: err.message,
+            darazResponse: fullResponsePayload,
+            submittedPayload: xmlPayload,
             retryCount: existing.retryCount + 1,
             updatedAt: new Date(),
           })
@@ -362,6 +374,7 @@ export class DarazService {
           darazCategoryId: String(input.primaryCategory),
           status: "FAILED",
           errorLog: err.message,
+          darazResponse: fullResponsePayload,
           submittedPayload: xmlPayload,
         })
       }

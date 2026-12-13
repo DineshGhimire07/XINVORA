@@ -16,7 +16,11 @@ import {
 import { eq, desc } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { parseListingMarkdown } from "@/lib/daraz/markdown-parser"
-import { buildDarazProductXml, validateProductPayload, type ProductListingInput } from "@/lib/daraz/payload-builder"
+import {
+  buildDarazProductXml,
+  mapParsedListingToDarazInput,
+  validateProductPayload,
+} from "@/lib/daraz/payload-builder"
 import crypto from "crypto"
 
 /**
@@ -209,6 +213,7 @@ export async function simulateListingSubmissionAction(data: {
   categoryId: string | number
   markdown: string
   mockImages?: string[]
+  mockSizeChartUrl?: string
 }) {
   await SessionService.requireAdmin()
 
@@ -228,87 +233,12 @@ export async function simulateListingSubmissionAction(data: {
             "https://sg-live.slatic.net/original/c832b9098df7d606ab2e56efc650afcc.jpg",
           ]
 
-    // Filter out internal metadata and SKU-level fields from normalAttributes
-    const excludedFromNormal = new Set([
-      "product_id",
-      "id",
-      "title",
-      "name",
-      "category_id",
-      "category",
-      "seller_sku",
-      "sku",
-      "price",
-      "special_price",
-      "stock",
-      "quantity",
-      "color",
-      "color_family",
-      "package",
-      "package_weight",
-      "package_length",
-      "package_width",
-      "package_height",
-      "package_content",
-      "highlights",
-      "description",
-      "short_description",
-      "brand",
-      "images",
-      "fabric",
-    ])
-
-    const cleanExtra: Record<string, any> = {}
-    for (const [k, v] of Object.entries(parsed.extraAttributes)) {
-      if (!excludedFromNormal.has(k.toLowerCase())) {
-        cleanExtra[k] = v
-      }
-    }
-
-    // Auto-resolve mandatory size_chart for apparel/fashion categories if not explicitly set
-    const hasSizeChartReq = rawAttrs.some(
-      (a: any) =>
-        (a.name === "size_chart" || a.name === "sizeChart") &&
-        (a.is_mandatory === 1 || a.isMandatory === 1)
-    )
-    const rawSizeChart =
-      cleanExtra.size_chart ||
-      parsed.size_chart ||
-      parsed.extraAttributes?.size_chart
-    const isSizeChartUrl = typeof rawSizeChart === "string" && rawSizeChart.startsWith("http")
-    const effectiveSizeChart = isSizeChartUrl
-      ? rawSizeChart
-      : (hasSizeChartReq ? images[0] : undefined)
-
-    const listingInput: ProductListingInput = {
-      primaryCategory: String(targetCatId),
-      title: parsed.title,
-      highlights: parsed.highlights,
-      description: parsed.description,
-      brand: parsed.brand || "XINVORA",
+    const listingInput = mapParsedListingToDarazInput(parsed, rawAttrs, {
+      images,
       whiteBackgroundImage: images[0],
-      normalAttributes: {
-        ...(parsed.fabric ? { Fabric_Type: parsed.fabric } : {}),
-        material: parsed.material || cleanExtra.material || "Other",
-        ...(parsed.size ? { size: parsed.size } : {}),
-        ...(effectiveSizeChart ? { size_chart: effectiveSizeChart } : {}),
-        ...cleanExtra,
-      },
-      sku: {
-        sellerSku: parsed.sellerSku,
-        price: parsed.price,
-        specialPrice: parsed.specialPrice,
-        quantity: parsed.stock,
-        colorFamily: parsed.color || "Ivory",
-
-        packageWeight: parsed.package.weight,
-        packageLength: parsed.package.length,
-        packageWidth: parsed.package.width,
-        packageHeight: parsed.package.height,
-        packageContent: parsed.package.content,
-        images,
-      },
-    }
+      sizeChartCdnUrl: data.mockSizeChartUrl,
+      categoryIdOverride: targetCatId,
+    })
 
     const validation = validateProductPayload(listingInput, rawAttrs)
     const generatedXml = buildDarazProductXml(listingInput)
