@@ -8,6 +8,7 @@ export interface ProductListingInput {
   description?: string // maps to Attributes -> description
   brand?: string // maps to Attributes -> brand (default: "No Brand")
   whiteBackgroundImage?: string // maps to Attributes -> promotion_whitebkg_image (1:1 square)
+  longImage?: string // maps to Attributes -> promotion_long_image (3:4 vertical)
   normalAttributes?: Record<string, string | number | boolean>
   sku: {
     sellerSku: string // maps to Sku -> SellerSku
@@ -59,6 +60,7 @@ const CORE_EXCLUDED_PARSER_KEYS = new Set([
   "brand",
   "images",
   "promotion_whitebkg_image",
+  "promotion_long_image",
   "size",
   "size_chart",
   "sizechart",
@@ -80,6 +82,7 @@ export function mapParsedListingToDarazInput(
   options: {
     images: string[]
     whiteBackgroundImage?: string
+    longImage?: string
     sizeChartCdnUrl?: string
     categoryIdOverride?: string | number
   }
@@ -171,9 +174,11 @@ export function mapParsedListingToDarazInput(
     }
   }
 
-  // 5. Color family: pass through explicit value only (do not invent colors)
+  // 5. Color family & promotion_long_image (schema-gated)
   const hasColorInSchema = byLowerName.has("color_family") || schemaList.length === 0
   const colorFamily = hasColorInSchema && parsed.color ? String(parsed.color).trim() : undefined
+  const hasLongImageInSchema = byLowerName.has("promotion_long_image") || schemaList.length === 0
+  const longImage = hasLongImageInSchema ? options.longImage : undefined
 
   return {
     primaryCategory: String(options.categoryIdOverride || parsed.categoryId),
@@ -182,6 +187,7 @@ export function mapParsedListingToDarazInput(
     description: parsed.description,
     brand: parsed.brand || "No Brand",
     whiteBackgroundImage: options.whiteBackgroundImage,
+    longImage,
     normalAttributes,
     sku: {
       sellerSku: parsed.sellerSku,
@@ -290,6 +296,9 @@ export function buildDarazProductXml(input: ProductListingInput): string {
   if (whiteBgImage) {
     normalAttrsXml += `      <promotion_whitebkg_image>${whiteBgImage}</promotion_whitebkg_image>\n`
   }
+  if (input.longImage) {
+    normalAttrsXml += `      <promotion_long_image>${escapeXml(input.longImage)}</promotion_long_image>\n`
+  }
 
   const skuAttrLowerKeys = new Set(Object.keys(input.sku.skuAttributes || {}).map((k) => k.toLowerCase()))
 
@@ -326,6 +335,7 @@ export function buildDarazProductXml(input: ProductListingInput): string {
       "images",
       "fabric",
       "promotion_whitebkg_image",
+      "promotion_long_image",
     ])
 
     for (const [key, val] of Object.entries(input.normalAttributes)) {

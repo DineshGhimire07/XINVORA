@@ -397,6 +397,7 @@ export async function processSingleWebFolderAction(item: {
   commonImages?: Array<{ filename: string; base64: string }>
   sizeChartImage?: { filename: string; base64: string }
   whiteBgImage?: { filename: string; base64: string }
+  longImage?: { filename: string; base64: string }
 }) {
   try {
     await SessionService.requireAdmin()

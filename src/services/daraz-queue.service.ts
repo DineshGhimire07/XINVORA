@@ -84,6 +84,45 @@ export class DarazQueueService {
   }
 
   /**
+   * Uploads a client-provided promotion image or generates one via sharp as fallback.
+   */
+  private static async uploadPromotionVariant(
+    clientImage: { filename: string; buffer: Buffer } | undefined,
+    sourceHero: { filename: string; buffer: Buffer } | undefined,
+    width: number,
+    height: number,
+    filenamePrefix: string
+  ): Promise<string | undefined> {
+    if (clientImage) {
+      try {
+        const uploaded = await DarazService.uploadAndCacheImage(clientImage.buffer, clientImage.filename)
+        return uploaded.url
+      } catch (err) {
+        console.warn(`Failed to upload client ${filenamePrefix} image:`, err)
+      }
+    }
+    if (!sourceHero) return undefined
+    try {
+      const sharpMod = await import("sharp").catch(() => null)
+      if (!sharpMod) return undefined
+      const sharp = sharpMod.default || sharpMod
+      const resizedBuf = await sharp(sourceHero.buffer)
+        .resize(width, height, {
+          fit: "contain",
+          background: { r: 255, g: 255, b: 255, alpha: 1 },
+        })
+        .jpeg({ quality: 90 })
+        .toBuffer()
+      const cleanName = sourceHero.filename.replace(/\.[^/.]+$/, "")
+      const uploaded = await DarazService.uploadAndCacheImage(resizedBuf, `${filenamePrefix}_${cleanName}.jpg`)
+      return uploaded.url
+    } catch (sharpErr) {
+      console.warn(`Failed to generate ${filenamePrefix} image:`, sharpErr)
+      return undefined
+    }
+  }
+
+  /**
    * Processes a single product folder end-to-end:
    * 1. Parse listing.md
    * 2. Upload and cache images to Daraz CDN
@@ -97,6 +136,7 @@ export class DarazQueueService {
       images: Array<{ filename: string; buffer: Buffer }>
       sizeChartImage?: { filename: string; buffer: Buffer }
       whiteBgImage?: { filename: string; buffer: Buffer }
+      longImage?: { filename: string; buffer: Buffer }
     }
   ): Promise<{ success: boolean; itemId?: string | number; error?: string }> {
     try {
@@ -127,42 +167,22 @@ export class DarazQueueService {
         )
       }
 
-      // Upload White Background Image (Photo 1 formatted 1:1 square on pure white background)
-      let whiteBackgroundUrl: string | undefined
-      if (files.whiteBgImage) {
-        try {
-          const uploadedWhiteBg = await DarazService.uploadAndCacheImage(
-            files.whiteBgImage.buffer,
-            files.whiteBgImage.filename
-          )
-          whiteBackgroundUrl = uploadedWhiteBg.url
-        } catch (wbErr) {
-          console.warn("Failed to upload client white background image:", wbErr)
-        }
-      } else if (files.images.length > 0) {
-        // Fallback: dynamic import of sharp only if client did not supply whiteBgImage
-        try {
-          const sharpMod = await import("sharp").catch(() => null)
-          if (sharpMod) {
-            const sharp = sharpMod.default || sharpMod
-            const squareBuf = await sharp(files.images[0].buffer)
-              .resize(1000, 1000, {
-                fit: "contain",
-                background: { r: 255, g: 255, b: 255, alpha: 1 },
-              })
-              .jpeg({ quality: 90 })
-              .toBuffer()
-            const cleanName = files.images[0].filename.replace(/\.[^/.]+$/, "")
-            const uploadedWhiteBg = await DarazService.uploadAndCacheImage(
-              squareBuf,
-              `white_bg_${cleanName}.jpg`
-            )
-            whiteBackgroundUrl = uploadedWhiteBg.url
-          }
-        } catch (sharpErr) {
-          console.warn("Failed to generate square white background image:", sharpErr)
-        }
-      }
+      // Fetch live category schema early so promotion_long_image is uploaded when supported
+      const attrResult = await DarazService.getCategoryAttributes(parsed.categoryId)
+      const rawAttrs = (attrResult.attributes as any[]) || []
+      const supportsLongImage = rawAttrs.some((a) => a?.name?.toLowerCase() === "promotion_long_image")
+
+      // Upload White Background Image (1:1 square) and Long Image (3:4 portrait, when supported)
+      const whiteBackgroundUrl = await this.uploadPromotionVariant(
+        files.whiteBgImage,
+        files.images[0],
+        1000,
+        1000,
+        "white_bg"
+      )
+      const longImageUrl = supportsLongImage
+        ? await this.uploadPromotionVariant(files.longImage, files.images[0], 750, 1000, "long_img")
+        : undefined
 
       // Upload Size Chart image if provided (Area 1, 2, and 3)
       let sizeChartCdnUrl: string | undefined
@@ -189,12 +209,10 @@ export class DarazQueueService {
       // 4. Submit listing to Daraz OpenAPI using live schema-driven routing
       await this.updateJobState(jobId, "SUBMITTING_LISTING", "Submitting to Daraz OpenAPI", 85)
 
-      const attrResult = await DarazService.getCategoryAttributes(parsed.categoryId)
-      const rawAttrs = (attrResult.attributes as any[]) || []
-
       const listingInput = mapParsedListingToDarazInput(parsed, rawAttrs, {
         images: uploadedImageUrls,
         whiteBackgroundImage: whiteBackgroundUrl,
+        longImage: longImageUrl,
         sizeChartCdnUrl,
       })
 
@@ -220,6 +238,7 @@ export class DarazQueueService {
     commonImages?: Array<{ filename: string; base64: string }>
     sizeChartImage?: { filename: string; base64: string }
     whiteBgImage?: { filename: string; base64: string }
+    longImage?: { filename: string; base64: string }
   }): Promise<{
     success: boolean
     folderName: string
@@ -262,11 +281,19 @@ export class DarazQueueService {
         }
       : undefined
 
+    const longImagePayload = item.longImage
+      ? {
+          filename: item.longImage.filename,
+          buffer: Buffer.from(item.longImage.base64, "base64"),
+        }
+      : undefined
+
     const processRes = await this.processProductFolder(job.id, {
       markdownContent: item.markdownContent,
       images: imagePayloads,
       sizeChartImage: sizeChartPayload,
       whiteBgImage: whiteBgPayload,
+      longImage: longImagePayload,
     })
 
     return {

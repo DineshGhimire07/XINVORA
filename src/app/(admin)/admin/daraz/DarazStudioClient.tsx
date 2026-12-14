@@ -73,6 +73,7 @@ export function DarazStudioClient({
       markdownContent: string
       images: Array<{ filename: string; base64: string }>
       sizeChartImage?: { filename: string; base64: string }
+      longImage?: { filename: string; base64: string }
     }>
   >([])
   const [ingestorRunning, setIngestorRunning] = useState(false)
@@ -336,19 +337,21 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
     if (!fileList || fileList.length === 0) return
     setIngestorError(null)
 
+    const fallbackBatchTag = `PRODUCT_${Date.now().toString().slice(-4)}`
     const folderMap: Record<
       string,
       {
         markdownContent?: string
         images: Array<{ filename: string; base64: string }>
         sizeChartImage?: { filename: string; base64: string }
+        longImage?: { filename: string; base64: string }
       }
     > = {}
 
     try {
       await Promise.all(
         Array.from(fileList).map(async (file) => {
-          let folderName = "PRODUCT_001"
+          let folderName = fallbackBatchTag
           if (file.webkitRelativePath) {
             const parts = file.webkitRelativePath.split("/")
             if (parts.length >= 3) {
@@ -356,7 +359,7 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
             } else if (parts.length === 2) {
               folderName = parts[0]
             } else {
-              folderName = parts[0] || "PRODUCT_001"
+              folderName = parts[0] || fallbackBatchTag
             }
           }
 
@@ -370,6 +373,8 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
             const base64 = await fileToBase64(file)
             if (/size[-_ ]?chart/i.test(fileName) && !folderMap[folderName].sizeChartImage) {
               folderMap[folderName].sizeChartImage = { filename: fileName, base64 }
+            } else if (/(?:promotion[-_ ]?long|long[-_ ]?image)/i.test(fileName) && !folderMap[folderName].longImage) {
+              folderMap[folderName].longImage = { filename: fileName, base64 }
             } else {
               folderMap[folderName].images.push({ filename: fileName, base64 })
             }
@@ -380,19 +385,31 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
       const items = Object.entries(folderMap)
         .filter(([, v]) => v.markdownContent)
         .map(([folderName, v]) => {
-          // Ensure a folder with only a size-chart-named photo still keeps at least 1 product image
+          let resolvedName = folderName
+          if (folderName === fallbackBatchTag && v.markdownContent) {
+            const idMatch = v.markdownContent.match(/^product_id\s*:\s*["']?([^\r\n"']+)["']?/im)
+            if (idMatch?.[1]?.trim()) {
+              resolvedName = idMatch[1].trim()
+            }
+          }
+
+          // Ensure a folder with only a size-chart/long-named photo still keeps at least 1 product image
           const images =
             v.images.length > 0
               ? v.images
               : v.sizeChartImage
                 ? [v.sizeChartImage]
-                : []
+                : v.longImage
+                  ? [v.longImage]
+                  : []
           const folderSizeChart = v.images.length > 0 ? v.sizeChartImage : undefined
+          const folderLongImage = v.images.length > 0 ? v.longImage : undefined
           return {
-            folderName,
+            folderName: resolvedName,
             markdownContent: v.markdownContent!,
             images: images.sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true })),
             sizeChartImage: folderSizeChart,
+            longImage: folderLongImage,
           }
         })
 
@@ -401,7 +418,13 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
           "No valid product folders detected. Please ensure the selected folder/files contain 'listing.md' and at least one image (.jpg, .png, .webp)."
         )
       } else {
-        setIngestorFiles(items)
+        setIngestorFiles((prev) => {
+          const merged = new Map(prev.map((p) => [p.folderName, p]))
+          for (const item of items) {
+            merged.set(item.folderName, item)
+          }
+          return Array.from(merged.values())
+        })
         setIngestorResults([])
       }
     } catch (err: any) {
@@ -454,23 +477,27 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
     if (sizeChartInputRef.current) sizeChartInputRef.current.value = ""
   }
 
-  const createWhiteBgSquareFromBase64 = async (base64: string): Promise<string> => {
+  const createFormattedImageFromBase64 = async (
+    base64: string,
+    targetWidth: number,
+    targetHeight: number
+  ): Promise<string> => {
     return new Promise((resolve) => {
       const img = new Image()
       img.onload = () => {
         try {
           const canvas = document.createElement("canvas")
-          canvas.width = 1000
-          canvas.height = 1000
+          canvas.width = targetWidth
+          canvas.height = targetHeight
           const ctx = canvas.getContext("2d")
           if (ctx) {
             ctx.fillStyle = "#ffffff"
-            ctx.fillRect(0, 0, 1000, 1000)
-            const scale = Math.min(1000 / img.width, 1000 / img.height)
+            ctx.fillRect(0, 0, targetWidth, targetHeight)
+            const scale = Math.min(targetWidth / img.width, targetHeight / img.height)
             const w = img.width * scale
             const h = img.height * scale
-            const x = (1000 - w) / 2
-            const y = (1000 - h) / 2
+            const x = (targetWidth - w) / 2
+            const y = (targetHeight - h) / 2
             ctx.drawImage(img, x, y, w, h)
             const out = canvas.toDataURL("image/jpeg", 0.9).split(",")[1]
             if (out) return resolve(out)
@@ -503,15 +530,28 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
         })
 
         let whiteBgPayload: { filename: string; base64: string } | undefined
+        let longImagePayload: { filename: string; base64: string } | undefined = item.longImage
         if (item.images.length > 0) {
+          const heroBaseName = item.images[0].filename.replace(/\.[^/.]+$/, "")
           try {
-            const whiteBgBase64 = await createWhiteBgSquareFromBase64(item.images[0].base64)
+            const whiteBgBase64 = await createFormattedImageFromBase64(item.images[0].base64, 1000, 1000)
             whiteBgPayload = {
-              filename: `white_bg_${item.images[0].filename.replace(/\.[^/.]+$/, "")}.jpg`,
+              filename: `white_bg_${heroBaseName}.jpg`,
               base64: whiteBgBase64,
             }
           } catch {
             // ignore
+          }
+          if (!longImagePayload) {
+            try {
+              const longBase64 = await createFormattedImageFromBase64(item.images[0].base64, 750, 1000)
+              longImagePayload = {
+                filename: `long_img_${heroBaseName}.jpg`,
+                base64: longBase64,
+              }
+            } catch {
+              // ignore
+            }
           }
         }
 
@@ -529,6 +569,7 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
                   ? { filename: sizeChartImage.filename, base64: sizeChartImage.base64 }
                   : undefined),
               whiteBgImage: whiteBgPayload,
+              longImage: longImagePayload,
             }),
           })
           const res = await response.json()
@@ -1706,34 +1747,50 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
             <div className="flex gap-3 flex-wrap items-center">
               <button
                 onClick={() => folderInputRef.current?.click()}
-                className="flex items-center gap-2 px-4 py-2.5 bg-admin-bg border border-admin-border hover:border-orange-400 text-admin-text-primary text-sm font-medium rounded-lg transition-colors shadow-sm"
+                disabled={ingestorRunning}
+                className="flex items-center gap-2 px-4 py-2.5 bg-admin-bg border border-admin-border hover:border-orange-400 disabled:opacity-60 text-admin-text-primary text-sm font-medium rounded-lg transition-colors shadow-sm"
               >
                 <FolderOpen className="w-4 h-4 text-orange-500" />
-                Select Product Folder
+                {ingestorFiles.length > 0 ? "Add Another Folder" : "Select Product Folder"}
               </button>
 
               <button
                 onClick={() => filesInputRef.current?.click()}
-                className="flex items-center gap-2 px-4 py-2.5 bg-admin-bg border border-admin-border hover:border-orange-400 text-admin-text-secondary hover:text-admin-text-primary text-sm font-medium rounded-lg transition-colors"
+                disabled={ingestorRunning}
+                className="flex items-center gap-2 px-4 py-2.5 bg-admin-bg border border-admin-border hover:border-orange-400 disabled:opacity-60 text-admin-text-secondary hover:text-admin-text-primary text-sm font-medium rounded-lg transition-colors"
                 title="Select listing.md and image files directly"
               >
                 <FileText className="w-4 h-4 text-gray-400" />
-                Or Select Files Directly
+                {ingestorFiles.length > 0 ? "Add Files" : "Or Select Files Directly"}
               </button>
 
               {ingestorFiles.length > 0 && (
-                <button
-                  onClick={handleRunIngestor}
-                  disabled={ingestorRunning}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors shadow-sm"
-                >
-                  {ingestorRunning ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Upload className="w-4 h-4" />
-                  )}
-                  Submit All to Daraz ({ingestorFiles.length} product{ingestorFiles.length !== 1 ? "s" : ""})
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      setIngestorFiles([])
+                      setIngestorResults([])
+                      setIngestorError(null)
+                    }}
+                    disabled={ingestorRunning}
+                    className="flex items-center gap-1.5 px-3 py-2.5 bg-admin-bg border border-admin-border hover:border-red-300 text-red-600 disabled:opacity-60 text-xs font-medium rounded-lg transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Clear All
+                  </button>
+                  <button
+                    onClick={handleRunIngestor}
+                    disabled={ingestorRunning}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors shadow-sm"
+                  >
+                    {ingestorRunning ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Upload className="w-4 h-4" />
+                    )}
+                    Submit All to Daraz ({ingestorFiles.length} product{ingestorFiles.length !== 1 ? "s" : ""})
+                  </button>
+                </>
               )}
             </div>
 
@@ -1762,13 +1819,34 @@ Experience timeless cottagecore elegance with our handcrafted maxi dress. Tailor
                 </h4>
                 <div className="divide-y divide-admin-border/40 border border-admin-border rounded-lg overflow-hidden">
                   {ingestorFiles.map((item, i) => (
-                    <div key={i} className="flex items-center justify-between p-3 text-xs hover:bg-admin-bg/50">
-                      <div className="flex items-center gap-2">
+                    <div key={item.folderName} className="flex items-center justify-between gap-3 p-3 text-xs hover:bg-admin-bg/50">
+                      <div className="flex items-center gap-2 min-w-0">
                         <FolderOpen className="w-4 h-4 text-orange-400 shrink-0" />
-                        <span className="font-semibold text-admin-text-primary">{item.folderName}</span>
-                        <span className="text-admin-text-secondary">({item.images.length} image{item.images.length !== 1 ? "s" : ""})</span>
+                        <span className="font-semibold text-admin-text-primary truncate">{item.folderName}</span>
+                        <span className="text-admin-text-secondary shrink-0">({item.images.length} image{item.images.length !== 1 ? "s" : ""})</span>
                       </div>
-                      <span className="text-admin-text-secondary text-[11px] font-mono">listing.md ✓</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-admin-text-secondary text-[11px] font-mono">listing.md ✓</span>
+                        {item.sizeChartImage && (
+                          <span className="text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded text-[10px] font-mono">
+                            size chart ✓
+                          </span>
+                        )}
+                        {item.longImage && (
+                          <span className="text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded text-[10px] font-mono">
+                            long img ✓
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIngestorFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                          disabled={ingestorRunning}
+                          className="p-1 text-admin-text-secondary hover:text-red-600 disabled:opacity-50 rounded"
+                          title={`Remove ${item.folderName}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
