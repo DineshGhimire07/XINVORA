@@ -31,7 +31,6 @@ import {
   Lock,
 } from "lucide-react"
 import {
-  syncDarazStockAction,
   cleanExpiredReservationsAction,
   releaseReservationAction,
   retryFailedSyncAction,
@@ -155,11 +154,16 @@ export function DarazInventoryClient({
     setIsSyncing(true)
     setSyncStatusMsg(null)
     try {
-      const res = await syncDarazStockAction()
+      const response = await fetch("/api/admin/daraz/sync", {
+        method: "POST",
+        cache: "no-store",
+      })
+      const res = await response.json()
       if (res.success) {
+        const imported = res.data?.newProductsImported || 0
         setSyncStatusMsg({
           type: "success",
-          text: `Inbound sync completed: ${res.data?.totalProductsChecked || 0} products checked, ${res.data?.totalSkusUpdated || 0} SKUs updated, ${res.data?.discrepanciesFound || 0} stock changes reconciled.`,
+          text: `Inbound sync completed: ${res.data?.totalProductsChecked || 0} products checked, ${imported} new product${imported === 1 ? "" : "s"} imported, ${res.data?.totalSkusUpdated || 0} SKUs updated, ${res.data?.discrepanciesFound || 0} stock changes reconciled.`,
         })
         router.refresh()
       } else {

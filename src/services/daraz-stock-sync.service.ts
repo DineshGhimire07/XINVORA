@@ -9,6 +9,7 @@ import {
 import { eq, and, sql, lt, inArray } from "drizzle-orm"
 import { DarazService } from "./daraz.service"
 import { DarazCatalogueImporter, DarazProductItem } from "./daraz-catalogue-importer.service"
+import { DarazStorefrontMapper } from "./daraz-storefront-mapper.service"
 
 export interface StockReservationResult {
   success: boolean
@@ -419,17 +420,21 @@ export class DarazStockSyncService {
   public static async syncBatchStockFromDaraz(options: {
     maxProducts?: number
     batchSize?: number
+    maxNewImports?: number
   } = {}): Promise<{
     totalProductsChecked: number
     totalSkusUpdated: number
+    newProductsImported: number
     discrepanciesFound: number
     errors: string[]
   }> {
     const batchSize = options.batchSize || 50
     const maxProducts = options.maxProducts || 1000
+    const maxNewImports = options.maxNewImports ?? 15
     let offset = 0
     let totalChecked = 0
     let totalUpdated = 0
+    let newProductsImported = 0
     let discrepanciesFound = 0
     const errors: string[] = []
 
@@ -454,6 +459,28 @@ export class DarazStockSyncService {
           const itemId = String(product.item_id)
           const skus = product.skus || []
 
+          // Check if this Daraz product is already known locally
+          const [existingItem] = await db
+            .select({ id: darazSyncedProducts.id })
+            .from(darazSyncedProducts)
+            .where(eq(darazSyncedProducts.darazItemId, itemId))
+            .limit(1)
+
+          if (!existingItem) {
+            // Newly added Daraz product — import media, DB record, and map to web storefront
+            if (newProductsImported < maxNewImports) {
+              try {
+                await DarazCatalogueImporter.syncProduct(product, { skipMediaIfComplete: true })
+                const isActive = product.status?.toLowerCase() === "active"
+                await DarazStorefrontMapper.mapProduct(itemId, { publishImmediately: isActive })
+                newProductsImported++
+              } catch (importErr: any) {
+                errors.push(`New item ${itemId}: ${importErr.message}`)
+              }
+            }
+            continue
+          }
+
           for (const sku of skus) {
             const skuId = String(sku.SkuId || "")
             if (!skuId) continue
@@ -462,7 +489,6 @@ export class DarazStockSyncService {
             const freshStock = Math.max(0, Number(rawQuantity) || 0)
 
             try {
-              // Check current recorded stock before updating
               const [current] = await db
                 .select({
                   darazStock: darazSyncedProducts.darazStock,
@@ -505,9 +531,10 @@ export class DarazStockSyncService {
     await db.insert(darazSyncLogs).values({
       syncType: "STOCK_PULL",
       status: errors.length === 0 ? "SUCCESS" : "PARTIAL",
-      details: `Inbound stock sync completed. Checked ${totalChecked} products, updated ${totalUpdated} SKUs, found ${discrepanciesFound} stock changes.`,
+      details: `Inbound sync completed. Checked ${totalChecked} products, imported ${newProductsImported} new products, updated ${totalUpdated} SKUs, found ${discrepanciesFound} stock changes.`,
       updatedValues: {
         totalChecked,
+        newProductsImported,
         totalUpdated,
         discrepanciesFound,
         errorCount: errors.length,
@@ -517,6 +544,7 @@ export class DarazStockSyncService {
     return {
       totalProductsChecked: totalChecked,
       totalSkusUpdated: totalUpdated,
+      newProductsImported,
       discrepanciesFound,
       errors,
     }
