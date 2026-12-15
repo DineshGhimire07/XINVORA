@@ -427,6 +427,140 @@ ${skuXml}    </Skus>
 </Request>`
 }
 
+const MODIFIER_TOKENS = new Set([
+  "light",
+  "dark",
+  "deep",
+  "bright",
+  "pastel",
+  "pale",
+  "soft",
+  "warm",
+  "cool",
+  "muted",
+  "dusty",
+  "neon",
+  "metallic",
+  "matte",
+  "glossy",
+  "vintage",
+  "washed",
+])
+
+function normalizeOptionText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\bgrey\b/g, "gray")
+    .replace(/\bcolour\b/g, "color")
+    .replace(/\bmulticolour\b/g, "multicolor")
+}
+
+function tokenizeOptionText(value: string): string[] {
+  return normalizeOptionText(value)
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+}
+
+/**
+ * Resolves a raw attribute value against live Daraz schema options:
+ * 1. Exact case-insensitive match (name / en_name)
+ * 2. Normalized alphanumeric match (e.g. "Off White" -> "Off-White", "Grey" -> "Gray")
+ * 3. Token-overlap similarity against schema options (e.g. "Charcoal Grey" -> "Grey" / "Dark Grey")
+ * 4. Generic schema fallback ("Other", "Others", "Not Specified", or "Multicolor" for color fields)
+ */
+export function resolveSchemaOption(
+  rawValue: string,
+  options: Array<{ name: string; en_name?: string }>,
+  opts?: { isColorField?: boolean }
+): string | undefined {
+  const trimmed = String(rawValue).trim()
+  if (!trimmed || !options || options.length === 0) return undefined
+
+  const lower = trimmed.toLowerCase()
+
+  // 1. Exact case-insensitive match
+  for (const o of options) {
+    if (o.name.trim().toLowerCase() === lower || o.en_name?.trim().toLowerCase() === lower) {
+      return o.name
+    }
+  }
+
+  // 2. Normalized alphanumeric match
+  const compactNeedle = normalizeOptionText(trimmed).replace(/[^a-z0-9]/g, "")
+  if (compactNeedle) {
+    for (const o of options) {
+      const compactName = normalizeOptionText(o.name).replace(/[^a-z0-9]/g, "")
+      const compactEn = o.en_name ? normalizeOptionText(o.en_name).replace(/[^a-z0-9]/g, "") : ""
+      if (compactName === compactNeedle || (compactEn && compactEn === compactNeedle)) {
+        return o.name
+      }
+    }
+  }
+
+  // 3. Token-overlap similarity against live schema options
+  const rawTokens = tokenizeOptionText(trimmed)
+  if (rawTokens.length > 0) {
+    const rawSet = new Set(rawTokens)
+    let bestOption: string | undefined
+    let bestScore = 0
+
+    for (const o of options) {
+      const candidates = [o.name, o.en_name].filter(Boolean) as string[]
+      for (const cand of candidates) {
+        const optTokens = tokenizeOptionText(cand)
+        if (optTokens.length === 0) continue
+
+        const common = optTokens.filter((t) => rawSet.has(t))
+        if (common.length === 0) continue
+
+        // Require at least one non-modifier token in common unless the option itself is a single modifier token
+        const hasSubstantiveMatch =
+          common.some((t) => !MODIFIER_TOKENS.has(t)) || optTokens.length === 1
+        if (!hasSubstantiveMatch) continue
+
+        const optCoverage = common.length / optTokens.length
+        const rawCoverage = common.length / rawTokens.length
+        const score = (optCoverage === 1 ? 10 : 0) + common.length * 2 + rawCoverage + optCoverage
+
+        if (score > bestScore) {
+          bestScore = score
+          bestOption = o.name
+        }
+      }
+    }
+
+    if (bestOption) return bestOption
+  }
+
+  // 4. Generic fallback option from live schema ("Other", "Others", "Not Specified", or "Multicolor")
+  const fallbackNames = ["other", "others", "other color", "not specified", "n/a"]
+  if (opts?.isColorField) {
+    fallbackNames.push("multicolor", "multi-color", "multi color", "multicolour", "assorted")
+  }
+  for (const target of fallbackNames) {
+    const found = options.find(
+      (o) =>
+        o.name.trim().toLowerCase() === target ||
+        o.en_name?.trim().toLowerCase() === target
+    )
+    if (found) return found.name
+  }
+
+  return undefined
+}
+
+function clearSchemaAttributeValue(input: ProductListingInput, attrName: string) {
+  if (attrName === "color_family") {
+    input.sku.colorFamily = undefined
+  }
+  if (input.normalAttributes && attrName in input.normalAttributes) {
+    delete input.normalAttributes[attrName]
+  }
+  if (input.sku.skuAttributes && attrName in input.sku.skuAttributes) {
+    delete input.sku.skuAttributes[attrName]
+  }
+}
+
 /**
  * Validates product data against retrieved Daraz category attribute schema
  */
@@ -516,13 +650,17 @@ export function validateProductPayload(
       )
     }
 
-    // Validate singleSelect options with case-insensitive auto-matching across normal & SKU attributes
+    // Validate & resolve singleSelect options against live schema (exact -> similar -> Other -> skip if optional)
+    const isColorField = attr.name.toLowerCase().includes("color")
     if (attr.input_type === "singleSelect" && attr.options && attr.options.length > 0) {
       const allowed = attr.options.map((o) => o.name)
-      const match = allowed.find((opt) => opt.trim().toLowerCase() === String(rawVal).trim().toLowerCase())
+      const match = resolveSchemaOption(String(rawVal), attr.options, { isColorField })
       if (match) {
+        if (attr.name === "color_family") input.sku.colorFamily = match
         if (inNormal) input.normalAttributes![attr.name] = match
         if (inSku) input.sku.skuAttributes![attr.name] = match
+      } else if (!isMandatory) {
+        clearSchemaAttributeValue(input, attr.name)
       } else {
         errors.push(
           `Invalid option '${rawVal}' for '${attr.label || attr.name}' (${attr.name}). Allowed values (${allowed.length}): ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? ", ..." : ""}`
@@ -530,26 +668,38 @@ export function validateProductPayload(
       }
     }
 
-    // Validate multiEnumInput (e.g. color_family) against schema options
-    if (attr.input_type === "multiEnumInput" && attr.options && attr.options.length > 0) {
+    // Validate & resolve multiEnumInput / multiSelect (e.g. color_family) against live schema options
+    if (
+      (attr.input_type === "multiEnumInput" || attr.input_type === "multiSelect") &&
+      attr.options &&
+      attr.options.length > 0
+    ) {
       const allowed = attr.options.map((o) => o.name)
       const parts = String(rawVal).split(",").map((s) => s.trim()).filter(Boolean)
       const normalizedParts: string[] = []
+      const unresolvedParts: string[] = []
       for (const part of parts) {
-        const match = allowed.find((opt) => opt.trim().toLowerCase() === part.toLowerCase())
+        const match = resolveSchemaOption(part, attr.options, { isColorField })
         if (match) {
-          normalizedParts.push(match)
+          if (!normalizedParts.includes(match)) normalizedParts.push(match)
         } else {
-          errors.push(
-            `Invalid option '${part}' for '${attr.label || attr.name}' (${attr.name}). Allowed values (${allowed.length}): ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? ", ..." : ""}`
-          )
+          unresolvedParts.push(part)
         }
       }
-      if (normalizedParts.length === parts.length && normalizedParts.length > 0) {
+
+      if (normalizedParts.length > 0) {
         const joined = normalizedParts.join(",")
         if (attr.name === "color_family") input.sku.colorFamily = joined
         if (inNormal) input.normalAttributes![attr.name] = joined
         if (inSku) input.sku.skuAttributes![attr.name] = joined
+      } else if (!isMandatory) {
+        clearSchemaAttributeValue(input, attr.name)
+      } else {
+        for (const part of unresolvedParts) {
+          errors.push(
+            `Invalid option '${part}' for '${attr.label || attr.name}' (${attr.name}). Allowed values (${allowed.length}): ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? ", ..." : ""}`
+          )
+        }
       }
     }
 
