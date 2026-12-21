@@ -80,6 +80,8 @@ const navItems: NavItem[] = [
       { name: "Listing Studio", href: "/admin/daraz" },
       { name: "All Orders", href: "/admin/daraz/orders" },
       { name: "Customer Intelligence", href: "/admin/daraz/customers" },
+      { name: "Product Growth", href: "/admin/daraz/growth" },
+      { name: "Campaign Studio", href: "/admin/daraz/campaigns" },
       { name: "Finance & Payouts", href: "/admin/daraz/finance" },
     ],
   },
@@ -143,7 +145,9 @@ const navItems: NavItem[] = [
 
 export function AdminSidebar() {
   const pathname = usePathname()
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    "Daraz Hub": true,
+  })
   const [collapsed, setCollapsed] = useState(false)
 
   // Helper to check if a path is active

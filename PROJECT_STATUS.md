@@ -22,13 +22,20 @@
   - `GET /api/admin/daraz/customers` and `GET /api/admin/daraz/customers/finance` now read directly from Supabase (`source: "supabase"`).
   - `/admin/daraz/customers` auto-loads from Supabase on mount; **Live Sync** button calls `POST /api/admin/daraz/customers/sync` (with `409` concurrency lock) then reloads from DB.
   - `/admin/daraz/finance` replaced with actual historical Supabase `daraz_payout_statements` (no 55.7% estimates).
-  - `AdminSidebar.tsx` updated with `All Orders`, `Customer Intelligence`, and `Finance & Payouts` under Daraz Hub.
+  - `AdminSidebar.tsx` updated with `All Orders`, `Customer Intelligence`, `Product Growth`, `Campaign Studio`, and `Finance & Payouts` under Daraz Hub.
+- **Stage 3B — Campaign Studio (`/admin/daraz/campaigns`)**
+  - Zero-cost Supabase-powered campaign builder reusing `GET /api/admin/daraz/customers`: audience presets (`All`, `One-Time`, `Repeat`, `Cancelled`, `Returned`, `Inactive 60d+`, `No Completed`), category/tier/city/search filters, 5 templates with `{{name}}`/`{{product}}`/`{{price}}`/`{{coupon}}`/`{{link}}` live WhatsApp preview, masked-by-default phone reveal/copy, individual `wa.me/977...` click-to-chat links, local draft & contacted tracking, deduplicated CSV export, and numbers-only copy.
+- **Stage 3A — Product Growth Studio (`/admin/daraz/growth`)**
+  - Supabase-only `GET /api/admin/daraz/growth` with growth segments (`Winning`, `Restock`, `High Cancel/Return`, `Dead Stock`, `Low Visibility`, `Steady`), Manual vs API comparison, visual product cards with campaign selection, detail drawer, and Business Advisor CSV traffic import.
+  - Daraz traffic APIs probed read-only: `/product/traffic/get`, `/data/product/overview`, `/analytics/product/get`, `/business/advisor/product/get` (invalid path); `/seller/metrics/get` (permission denied).
   - `vercel.json` cleared (Hobby-safe); hourly sync moved to `.github/workflows/daraz-hourly-sync.yml` (`0 * * * *`).
   - Shared DB-backed concurrency lock (`stage2_sync_lock` in `daraz_sync_checkpoints`) wired to both manual Live Sync and hourly cron endpoint (10-min stale-lock recovery).
 
 ## Pending / Blocked
 - **Daraz API permission blocks:** `/finance/transaction/detail/get`, `/order/reverse/return/detail/list`, `/promotion/vouchers/get`, `/promotion/freeshipping/get`, `/order/failure_reason/get`.
-- **Not yet done:** `git commit`/`push`, Vercel deployment (`CRON_SECRET` env var), live browser screenshot verification (requires Chrome remote debugging).
+- **Vercel:** Deployed to `https://www.xinvora.com.np` with `CRON_SECRET` configured.
+- **GitHub Actions:** `CRON_SECRET` and `XINVORA_SYNC_URL` configured; manual run `50855622250` succeeded in `14s`. Hourly cron (`0 * * * *`) is now active.
+- **Note:** `runStage2SyncToDb()` runs in `~9–14s` using safe idempotent upserts (full order snapshot, not yet `update_after`-filtered).
 
 ## Constraints
 - No live Daraz order/listing/price/stock mutations.
