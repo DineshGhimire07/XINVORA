@@ -78,6 +78,8 @@ const navItems: NavItem[] = [
     items: [
       { name: "Inventory & Stock", href: "/admin/daraz/inventory" },
       { name: "Listing Studio", href: "/admin/daraz" },
+      { name: "All Orders", href: "/admin/daraz/orders" },
+      { name: "Customer Intelligence", href: "/admin/daraz/customers" },
       { name: "Finance & Payouts", href: "/admin/daraz/finance" },
     ],
   },

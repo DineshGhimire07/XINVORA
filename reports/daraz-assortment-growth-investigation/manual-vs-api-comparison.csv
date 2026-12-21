@@ -1,0 +1,8 @@
+metric,manual,api
+total_live_products,111,116
+with_orders_90d,65,4
+without_orders_90d,46,112
+cat_4405_key_attr_specific_both,8,11
+cat_4405_key_attr_other,4,38
+cat_4405_key_attr_missing_both,0,0
+cat_4405_key_attr_partial,0,0     

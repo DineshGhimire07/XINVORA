@@ -369,11 +369,18 @@ export class DarazClient {
    */
   public async getQcStatus(
     sellerSkuList: string[],
-    accessToken?: string
+    accessToken?: string,
+    options?: { offset?: number; limit?: number }
   ): Promise<any> {
+    const offset = options?.offset ?? 0
+    const limit = options?.limit ?? Math.min(Math.max(sellerSkuList.length, 1), 100)
     return this.execute(
       "/product/qc/status/get",
-      { seller_sku_list: JSON.stringify(sellerSkuList) },
+      {
+        offset: String(offset),
+        limit: String(limit),
+        seller_skus: JSON.stringify(sellerSkuList),
+      },
       { accessToken, method: "GET" }
     )
   }

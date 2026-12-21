@@ -29,6 +29,7 @@ import {
   Image as ImageIcon,
   Tag,
   Lock,
+  Download,
 } from "lucide-react"
 import {
   cleanExpiredReservationsAction,
@@ -37,6 +38,7 @@ import {
   getDarazProductDetailAction,
 } from "@/actions/admin/daraz-stock.actions"
 import type { DarazInventoryMetrics } from "@/db/queries/daraz-inventory"
+import DarazRelistingAuditPanel from "./DarazRelistingAuditPanel"
 
 function extractImageUrl(asset: any): string | null {
   if (!asset) return null
@@ -247,6 +249,7 @@ export function DarazInventoryClient({
 
   return (
     <div className="space-y-6">
+      <DarazRelistingAuditPanel />
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-admin-border pb-5">
         <div>
@@ -264,7 +267,17 @@ export function DarazInventoryClient({
         </div>
 
         {/* Global Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              document.getElementById("bulk-zip-export-panel")?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-stone-900 rounded-md hover:bg-stone-800 transition-colors shadow-sm"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Bulk ZIP Export
+          </button>
           <button
             onClick={handleCleanReservations}
             disabled={isCleaning || isPending}
@@ -470,8 +483,11 @@ export function DarazInventoryClient({
                   className="w-full p-2 bg-admin-bg border border-admin-border rounded-md text-admin-text-primary text-xs"
                 >
                   <option value="all">All Categories ({categories.length})</option>
-                  {categories.map((c) => (
-                    <option key={c.categoryId || c.categoryName} value={c.categoryId || c.categoryName || ""}>
+                  {categories.map((c, idx) => (
+                    <option
+                      key={`${c.categoryId || "none"}-${c.categoryName || "unknown"}-${idx}`}
+                      value={c.categoryId || c.categoryName || ""}
+                    >
                       {c.categoryName} ({c.productCount})
                     </option>
                   ))}
