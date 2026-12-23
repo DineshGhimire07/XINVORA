@@ -68,7 +68,12 @@ export default async function CollectionDetailPage(props: {
   }
 
   const { collection, children, parent, productsResult, variantCardMap } = data
-  const products = productsResult.items
+  const products = [...productsResult.items].sort((a, b) => {
+    const aInStock = variantCardMap[a.id]?.inStock ?? true
+    const bInStock = variantCardMap[b.id]?.inStock ?? true
+    if (aInStock === bInStock) return 0
+    return aInStock ? -1 : 1
+  })
   const isEmptyState = products.length === 0
 
   return (

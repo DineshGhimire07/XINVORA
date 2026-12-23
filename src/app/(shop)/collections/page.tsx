@@ -70,6 +70,13 @@ export default async function CollectionsPage({
     ? await findVariantCardMapByProductIds(JSON.stringify(productIds))
     : {}
 
+  const sortedProducts = [...products].sort((a, b) => {
+    const aInStock = variantCardMap[a.id]?.inStock ?? true
+    const bInStock = variantCardMap[b.id]?.inStock ?? true
+    if (aInStock === bInStock) return 0
+    return aInStock ? -1 : 1
+  })
+
   return (
     <main className="flex-1 bg-background pt-20 md:pt-28">
       <>
@@ -157,7 +164,7 @@ export default async function CollectionsPage({
               </Container>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-2 sm:gap-x-3 md:gap-x-4 gap-y-2.5 sm:gap-y-3.5 md:gap-y-4 w-full">
-                {products.map((product, index) => {
+                {sortedProducts.map((product, index) => {
                   const cardData = variantCardMap?.[product.id] || {
                     colors: [],
                     sizes: [],
