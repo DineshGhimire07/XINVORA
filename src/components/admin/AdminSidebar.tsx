@@ -21,6 +21,7 @@ import {
   Boxes,
   Globe,
   Store,
+  ShieldCheck,
   ExternalLink,
   type LucideIcon,
 } from "lucide-react"
@@ -113,6 +114,7 @@ const navItems: NavItem[] = [
   { name: "Analytics", href: "/admin/cdp", icon: BarChart3 },
   { name: "Marketing", href: "/admin/marketing", icon: Megaphone },
   { name: "SEO Center", href: "/admin/seo", icon: Globe },
+  { name: "Document Verification", href: "/admin/documents", icon: ShieldCheck },
   {
     name: "Content & CMS",
     href: "/admin/cms/pages",
