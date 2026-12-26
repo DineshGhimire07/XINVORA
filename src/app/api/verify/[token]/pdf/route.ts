@@ -13,6 +13,8 @@ export const dynamic = "force-dynamic"
 const COMMON_HEADERS = {
   "Cache-Control": "private, no-store, no-cache, must-revalidate",
   "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Content-Security-Policy": "frame-ancestors 'self'",
   "Referrer-Policy": "no-referrer",
   "X-Robots-Tag": "noindex, nofollow, noarchive",
 }

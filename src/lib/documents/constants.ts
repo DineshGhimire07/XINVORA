@@ -32,10 +32,16 @@ export const DOCUMENT_STORAGE_BUCKET = "verified-documents"
 
 export function getPublicSiteOrigin(): string {
   const raw =
+    process.env.DOC_PUBLIC_BASE_URL ||
     process.env.NEXT_PUBLIC_SITE_URL ||
     process.env.NEXT_PUBLIC_APP_URL ||
     "https://www.xinvora.com.np"
-  return raw.replace(/\/$/, "")
+  const normalized = raw.replace(/\/$/, "")
+  // Never encode localhost into printable verification QR codes
+  if (/localhost|127\.0\.0\.1/i.test(normalized)) {
+    return "https://www.xinvora.com.np"
+  }
+  return normalized
 }
 
 export function buildVerificationUrl(token: string): string {

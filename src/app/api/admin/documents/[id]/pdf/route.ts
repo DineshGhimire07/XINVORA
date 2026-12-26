@@ -63,6 +63,8 @@ export async function GET(
         "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${safeName}"`,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "SAMEORIGIN",
+        "Content-Security-Policy": "frame-ancestors 'self'",
         "Referrer-Policy": "no-referrer",
       },
     })
